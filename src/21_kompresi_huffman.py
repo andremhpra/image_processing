@@ -1,119 +1,93 @@
+import bmp_io
 from typing import NamedTuple, Optional
+from dataclasses import dataclass
 
-from bmp_io import (
-    Citra,
-    CitraGrayscale,
-    CitraRGB,
-    baca_bmp,
-    histogram,
-    ambil_warna,
-    gabung_warna,
-    simpan_hasil,
-)
+input_img = bmp_io.baca_bmp("sample.bmp")
+input_grayscale_pixels: list[list[int]]
+if input_img.mode == "rgb":
+    input_grayscale_pixels = bmp_io.konversi_citra_grayscale(input_img)
+else:
+    input_grayscale_pixels = input_img.pixels
 
 
-class Node(NamedTuple):
-    frekuensi: int
-    value: int
-    kiri: Optional["Node"]
-    kanan: Optional["Node"]
+@dataclass
+class TreeNode:
+    k: str
+    nk: int
+    left: Optional[TreeNode]
+    right: Optional[TreeNode]
 
 
-def huffman_tree(hist: list[int]) -> Node:
-    tree = []
-    for k in range(len(hist)):
-        if hist[k] > 0:
-            tree.append(Node(hist[k], k, None, None))
-    tree.sort(key=lambda s: s.frekuensi)
+# DEBUG: Untuk menghitung rasio kompresi.
+intensity_pixel_count: dict[int, int] = {}
 
-    while len(tree) > 1:
-        kiri, kanan = tree[0], tree[1]
-        akar = Node(kiri.frekuensi + kanan.frekuensi, -1, kiri, kanan)
-        tree = [akar] + tree[2:]
-        tree.sort(key=lambda s: s.frekuensi)
-    return tree[0]
+nodes: list[TreeNode] = []
+for pixel_row in input_grayscale_pixels:
+    for k in pixel_row:
+        intensity_pixel_count[k] = intensity_pixel_count.get(k, 0) + 1
+
+        found_node = False
+        for node in nodes:
+            if int(node.k) == k:
+                node.nk += 1
+                found_node = True
+                break
+        if not found_node:
+            nodes.append(TreeNode(k=str(k), nk=1, left=None, right=None))
 
 
-def kode_huffman(node: Node, kode: str, tabel: dict[int, str]) -> None:
-    if node.kiri is None or node.kanan is None:
-        tabel[node.value] = kode if kode else "0"
+# 3. Ulangi langkah 1 dan 2 sampai tersisa 1 pohon biner.
+while len(nodes) > 1:
+    # 1. Urutkan secara menaik nilai keabuan berdasarkan frekuensi kemunculannya atau peluang
+    # kumunculan yaitu frekuensi kemunculan dibagi dengan jumlah piksel dalam citra
+    # (pk = nk/n). Setiap nilai keabuan dinyatakan sebagai pohon bersimpul tunggal dan setiap
+    # simpul diassign dengan frekuensi kemunculan nilai keabuan tersebut.
+    nodes.sort(key=lambda node: node.nk)
+
+    # 2. Gabung 2 buah pohon yang mempunyai frekuensi kemunculan paling kecil pada sebuah
+    # akar. Akar mempunyai frekuensi yang merupakan jumlah dari frekuensi 2 pohon
+    # penyusunnya.
+    # Perhatikan : frekuensi dengan nilai lebih kecil diletakkan di sisi kiri
+    left = nodes.pop(0)
+    right = nodes.pop(0)
+    new_root = TreeNode(
+        k=left.k + right.k, nk=left.nk + right.nk, left=left, right=right
+    )
+    nodes.insert(0, new_root)
+
+root = nodes[0]
+
+
+# Langkah 4 : Beri label 0 untuk sisi kiri, sisi kanan label 1
+# Langkah 5 : Telusuri pohon biner dari akar ke daun untuk menentukan kode Huffman yang
+# sesuai dengan derajat keabuan.
+intensity_binary_code_strings: dict[int, str] = {}
+
+
+def explore_node(node: TreeNode, current_code: str) -> None:
+    if node.left is None or node.right is None:
+        intensity_binary_code_strings[int(node.k)] = current_code
         return
-    kode_huffman(node.kiri, kode + "0", tabel)
-    kode_huffman(node.kanan, kode + "1", tabel)
+    explore_node(node.left, current_code=current_code + "0")
+    explore_node(node.right, current_code=current_code + "1")
 
 
-def kompresi(kanal: list[list[int]], tabel: dict[int, str]) -> str:
-    bit = []
-    for baris in kanal:
-        for p in baris:
-            bit.append(tabel[p])
-    return "".join(bit)
+explore_node(root, "")
 
 
-def dekompresi(bit: str, akar: Node, w: int, h: int) -> list[list[int]]:
-    nilai = []
-    node = akar
-    for b in bit:
-        if node.kiri is not None and node.kanan is not None:
-            node = node.kiri if b == "0" else node.kanan
-        if node.kiri is None:
-            nilai.append(node.value)
-            node = akar
-    hasil = []
-    for y in range(h):
-        hasil.append(nilai[y * w : (y + 1) * w])
-    return hasil
+# Hasil
+print(f"Kode biner untuk setiap intensitas warna dalam sample.bmp:")
+for intensity, code_string in intensity_binary_code_strings.items():
+    print(f"{intensity} = {code_string}")
+print()
 
+bit_count_uncompressed = input_img.w * input_img.h * input_img.maks.bit_length()
+print(f"Jumlah bit sebelum kompresi: {bit_count_uncompressed:,} bit(s)")
 
-def huffman(
-    nama: str, kanal: list[list[int]], hist: list[int], w: int, h: int
-) -> tuple[list[list[int]], int]:
-    akar = huffman_tree(hist)
-    tabel: dict[int, str] = {}
-    kode_huffman(akar, "", tabel)
+bit_count_compressed = 0
+for intensity, code_string in intensity_binary_code_strings.items():
+    bit_count_compressed += intensity_pixel_count[intensity] * len(code_string)
+print(f"Jumlah bit setelah kompresi: {bit_count_compressed:,} bit(s)")
 
-    bit = kompresi(kanal, tabel)
-
-    hasil = dekompresi(bit, akar, w, h)
-    if hasil != kanal:
-        raise SystemExit(
-            f"Hasil dekompresi kanal {nama} tidak sama dengan citra semula"
-        )
-    return hasil, len(bit)
-
-
-citra = baca_bmp("sample.bmp")
-w, h, maks = citra.w, citra.h, citra.maks
-hist = histogram(citra)
-
-if citra.mode == "grayscale":
-    daftar_kanal = [("abu", citra.pixels)]
-else:
-    daftar_kanal = [
-        ("merah", ambil_warna(citra.pixels, w, h, 0)),
-        ("hijau", ambil_warna(citra.pixels, w, h, 1)),
-        ("biru", ambil_warna(citra.pixels, w, h, 2)),
-    ]
-
-hasil_kanal = []
-ukuran_sesudah = 0
-for i, (nama, kanal) in enumerate(daftar_kanal):
-    hasil, ukuran = huffman(nama, kanal, hist[i], w, h)
-    hasil_kanal.append(hasil)
-    ukuran_sesudah += ukuran
-
-bit_piksel = maks.bit_length() * len(daftar_kanal)
-ukuran_sebelum = w * h * bit_piksel
-rasio = 100 - ukuran_sesudah / ukuran_sebelum * 100
-
-citra_hasil: Citra
-if citra.mode == "grayscale":
-    citra_hasil = CitraGrayscale(w, h, hasil_kanal[0], maks)
-else:
-    r, g, b = hasil_kanal
-    citra_hasil = CitraRGB(w, h, gabung_warna(r, g, b, w, h), maks)
-
-simpan_hasil(
-    [("sample.bmp", citra)],
-    [(f"dekompresi huffman (rasio = {rasio:.2f}%)", citra_hasil)],
-)
+compressed_ratio_percent = 100 - (bit_count_compressed / bit_count_uncompressed * 100)
+print(f"Rasio kompresi: {compressed_ratio_percent:.2f}%")
