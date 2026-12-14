@@ -1,101 +1,84 @@
-from bmp_io import (
-    Citra,
-    CitraGrayscale,
-    CitraRGB,
-    baca_bmp,
-    histogram,
-    ambil_warna,
-    gabung_warna,
-    simpan_hasil,
+import bmp_io
+
+N_COUNT = 5
+
+input_img = bmp_io.baca_bmp("sample.bmp")
+input_grayscale_pixels: list[list[int]]
+if input_img.mode == "rgb":
+    input_grayscale_pixels = bmp_io.konversi_citra_grayscale(input_img)
+else:
+    input_grayscale_pixels = input_img.pixels
+
+
+# Get pixel count for every used intensities,
+# to later group by `total pixels // N_COUNT`.
+histogram: dict[int, int] = {}
+for pixel_row in input_grayscale_pixels:
+    for intensity in pixel_row:
+        histogram[intensity] = histogram.get(intensity, 0) + 1
+
+# Quantitize.
+used_intensities = sorted(histogram)
+group_count = min(N_COUNT, len(used_intensities))
+total_pixel = input_img.w * input_img.h
+pixels_per_group = total_pixel / group_count
+
+input_intensity_to_quantizied_intensity: dict[int, int] = {}
+current_group_count = 0
+current_group_intensity = 0
+for index, intensity in enumerate(used_intensities):
+    pixel_count = histogram[intensity]
+    diff_with_add = (current_group_count + pixel_count) - pixels_per_group
+    diff_no_add = current_group_count - pixels_per_group
+
+    is_group_empty = current_group_count == 0
+    is_last_group = current_group_intensity == group_count - 1
+
+    intensities_left_after = len(used_intensities) - index - 1
+    groups_left_after = group_count - 1 - current_group_intensity
+    enough_intensities_left = intensities_left_after >= groups_left_after
+
+    if (
+        is_group_empty
+        or is_last_group
+        or (abs(diff_with_add) <= abs(diff_no_add) and enough_intensities_left)
+    ):
+        # Add the intensity to the current group.
+        input_intensity_to_quantizied_intensity[intensity] = current_group_intensity
+        current_group_count += pixel_count
+    else:
+        # Start the next group with this intensity as the first member.
+        current_group_intensity += 1
+        input_intensity_to_quantizied_intensity[intensity] = current_group_intensity
+        current_group_count = pixel_count
+
+
+# Convert `input_img` pixels to the quantized intensities.
+output_pixels: list[list[int]] = []
+for input_pixel_row in input_grayscale_pixels:
+    output_pixel_row: list[int] = []
+    for input_intensity in input_pixel_row:
+        output_pixel_row.append(
+            input_intensity_to_quantizied_intensity[input_intensity]
+        )
+    output_pixels.append(output_pixel_row)
+
+
+output_img = bmp_io.CitraGrayscale(input_img.w, input_img.h, output_pixels, group_count)
+
+bit_count_uncompressed = input_img.w * input_img.h * input_img.maks.bit_length()
+bit_count_compressed = input_img.w * input_img.h * group_count.bit_length()
+compressed_ratio_percent = 100 - (bit_count_compressed / bit_count_uncompressed * 100)
+
+input_grayscale_img = bmp_io.CitraGrayscale(
+    input_img.w, input_img.h, input_grayscale_pixels, input_img.maks
 )
-
-N = 16
-
-
-def kelompok_histogram(hist: list[int], n: int) -> list[list[int]]:
-    rata = sum(hist) / n
-    kelompok: list[list[int]] = [[]]
-    jumlah = 0
-    for k in range(len(hist)):
-        if (
-            len(kelompok) < n
-            and jumlah > 0
-            and abs(jumlah + hist[k] - rata) > abs(jumlah - rata)
-        ):
-            kelompok.append([])
-            jumlah = 0
-        kelompok[-1].append(k)
-        jumlah += hist[k]
-    return kelompok
-
-
-def kuantisasi(
-    kanal: list[list[int]], kelompok: list[list[int]], w: int, h: int, maks: int
-) -> list[list[int]]:
-    baru = [0] * (maks + 1)
-    for i in range(len(kelompok)):
-        for k in kelompok[i]:
-            baru[k] = i
-    hasil = []
-    for y in range(h):
-        baris = []
-        for x in range(w):
-            baris.append(baru[kanal[y][x]])
-        hasil.append(baris)
-    return hasil
-
-
-def kompresi_kanal(
-    nama: str, kanal: list[list[int]], hist: list[int], w: int, h: int, maks: int
-) -> tuple[list[list[int]], int]:
-    kelompok = kelompok_histogram(hist, N)
-
-    for i in range(len(kelompok)):
-        jumlah = 0
-        for k in kelompok[i]:
-            jumlah += hist[k]
-        lama = f"{kelompok[i][0]} - {kelompok[i][-1]}"
-
-    return kuantisasi(kanal, kelompok, w, h, maks), len(kelompok)
-
-
-citra = baca_bmp("sample.bmp")
-w, h, maks = citra.w, citra.h, citra.maks
-hist = histogram(citra)
-
-if citra.mode == "grayscale":
-    daftar_kanal = [("abu", citra.pixels)]
-else:
-    daftar_kanal = [
-        ("merah", ambil_warna(citra.pixels, w, h, 0)),
-        ("hijau", ambil_warna(citra.pixels, w, h, 1)),
-        ("biru", ambil_warna(citra.pixels, w, h, 2)),
-    ]
-
-
-hasil_kanal = []
-bit_lama = 0
-bit_baru = 0
-maks_baru = 0
-for i, (nama, kanal) in enumerate(daftar_kanal):
-    hasil, jumlah_kelompok = kompresi_kanal(nama, kanal, hist[i], w, h, maks)
-    hasil_kanal.append(hasil)
-    bit_lama += maks.bit_length()
-    bit_baru += max(1, (jumlah_kelompok - 1).bit_length())
-    maks_baru = max(maks_baru, jumlah_kelompok - 1)
-
-ukuran_sebelum = w * h * bit_lama
-ukuran_sesudah = w * h * bit_baru
-rasio = 100 - ukuran_sesudah / ukuran_sebelum * 100
-
-citra_hasil: Citra
-if citra.mode == "grayscale":
-    citra_hasil = CitraGrayscale(w, h, hasil_kanal[0], maks_baru)
-else:
-    r, g, b = hasil_kanal
-    citra_hasil = CitraRGB(w, h, gabung_warna(r, g, b, w, h), maks_baru)
-
-simpan_hasil(
-    [("sample.bmp", citra)],
-    [(f"kuantisasi (rasio = {rasio:.2f}%)", citra_hasil)],
+bmp_io.simpan_hasil(
+    [("sample.bmp", input_img), ("grayscaled", input_grayscale_img)],
+    [
+        (
+            f"quantized, N = {group_count}, rasio kompresi {compressed_ratio_percent:.2f}%",
+            output_img,
+        )
+    ],
 )
